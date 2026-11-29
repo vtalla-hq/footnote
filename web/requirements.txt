@@ -1,5 +1,6 @@
 # Python deps for the Vercel function (web/api/index.py). No torch: fastembed (ONNX) embeds queries.
-footnote @ https://github.com/vtalla-hq/footnote/archive/refs/heads/main.zip
+# pinned to a commit: a branch-zip URL can be served from Vercel's build cache with stale code
+footnote @ https://github.com/vtalla-hq/footnote/archive/8a204aef22560b3b985197decf08ce79315c8098.zip
 fastapi>=0.115
 fastembed>=0.4
 numpy>=1.26
