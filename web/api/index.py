@@ -30,11 +30,15 @@ def health() -> dict:
 
 @app.post("/api/ask")
 def ask(body: Ask) -> dict:
-    from footnote.service import answer
+    from footnote.service import Busy, answer
 
     try:
         return answer(body.question)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
+    except Busy as e:
+        wait = round(e.retry_after_s) if e.retry_after_s else 30
+        raise HTTPException(status_code=503, detail=f"{e} (try again in about {wait} s)",
+                            headers={"Retry-After": str(wait)}) from e
     except Exception as e:  # noqa: BLE001
         raise HTTPException(status_code=502, detail=f"{type(e).__name__}: {str(e)[:300]}") from e

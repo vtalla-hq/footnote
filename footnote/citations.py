@@ -8,6 +8,12 @@ An answer is VALID when:
      Q/FY labels) carries a citation. Both [id] and the full-width 【id】 are accepted.
 Citations written right after the sentence's full stop ("... $5.2 billion. [id]") count for
 that sentence.
+
+Derived sentences: an uncited claim is accepted when it introduces no new figure, i.e. every
+quantity in it already appears in a cited sentence of the same answer, or it is a calculation
+("A / B = C", "A ÷ B ≈ C") whose inputs (the quantities before the last = or ≈) all do. This
+lets a model show its arithmetic ("Quick ratio = $9,983M ÷ $6,369M ≈ 1.57") without a citation
+on the result line, while a figure that appears nowhere in cited text is still rejected.
 """
 from __future__ import annotations
 
@@ -75,6 +81,34 @@ def has_claim(sentence: str) -> bool:
     return False
 
 
+def _quantities(text: str) -> list[float]:
+    """Claim-like quantities in text as floats ('$9,983' -> 9983.0, '(1.2)' -> 1.2, '12%' -> 12.0)."""
+    body = BRACKET_RE.sub("", text)
+    out = []
+    for m in NUM_RE.finditer(body):
+        bare = m.group(1).strip("$()%-").replace(",", "")
+        if PERIOD_RE.search(body[: m.start()]) or re.fullmatch(r"(19[9]\d|20[0-3]\d)", bare):
+            continue
+        try:
+            out.append(float(bare))
+        except ValueError:
+            pass
+    return out
+
+
+def _is_derived(sentence: str, grounded: set[float]) -> bool:
+    """No new figures: all quantities are grounded, or it's a calculation with grounded inputs."""
+    body = BRACKET_RE.sub("", sentence)
+    qs = _quantities(body)
+    if qs and all(q in grounded for q in qs):
+        return True
+    cut = max(body.rfind("="), body.rfind("≈"))
+    if cut > 0 and re.search(r"[÷×/*+\-−]", body[:cut]):
+        inputs = _quantities(body[:cut])
+        return len(inputs) >= 2 and all(q in grounded for q in inputs)
+    return False
+
+
 def strip_citations(text: str) -> str:
     text = re.sub(r"\s*\[[^\[\]]*::p\d{4}::\d{2}[^\[\]]*\]", "", text)
     return re.sub(r"\s*【[^【】]*::p\d{4}::\d{2}[^【】]*】", "", text).strip()
@@ -86,9 +120,11 @@ def validate(answer: str, retrieved_ids: list[str] | set[str]) -> Validation:
     retrieved = set(retrieved_ids)
     cited = extract_citations(answer)
     unknown = [c for c in cited if c not in retrieved]
+    sentences = _sentences(answer)
+    grounded = {q for s in sentences if extract_citations(s) for q in _quantities(s)}
     uncited = []
-    for s in _sentences(answer):
-        if has_claim(s) and not extract_citations(s):
+    for s in sentences:
+        if has_claim(s) and not extract_citations(s) and not _is_derived(s, grounded):
             uncited.append(s[:200])
     reasons = []
     if not cited:

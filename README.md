@@ -105,9 +105,13 @@ The full table, CIs, ingest cost and the recommendation are in [results/SUMMARY.
 | dense, 1024-token | 0.493 | −0.049 [−0.120, +0.021] | 0.288 | 19 ms |
 | hybrid (Postgres FTS + dense, RRF), 256 | 0.407 | −0.136 [−0.192, −0.083] * | 0.214 | 945 ms |
 | hybrid + bge-reranker top-50, 256 | 0.570 | +0.028 [−0.031, +0.086] | 0.342 | 2.0 s (GPU) |
-| **dense + bge-reranker top-50, 256** | **0.599** | +0.057 [−0.010, +0.120] | 0.339 | 0.93 s (GPU) / ~10.5 s (CPU) |
+| dense + bge-reranker top-50, 256 | 0.599 | +0.057 [−0.010, +0.120] | 0.339 | 0.93 s (GPU) / ~10.5 s (CPU) |
+| dense, filtered to the company named in the question, 256 | 0.549 | +0.007 [+0.000, +0.020] | 0.334 | +2 ms DB |
+| **dense, filtered to the named company and fiscal year, 256** | **0.606** | **+0.063 [+0.027, +0.107] \*** | **0.402** | +2 ms DB, CPU only |
 
-`*` means the 95% paired-bootstrap CI excludes 0. Hybrid hurts and reranking helps, but with 150 questions only the hybrid drop is significant.
+`*` means the 95% paired-bootstrap CI excludes 0. Hybrid hurts and reranking helps, but with 150 questions only the hybrid drop and the company + year filter are significant.
+
+The company + year filter (`configs/dense_company_year_256.yaml`, added 2026-11-29 while fixing the demo) is the best retrieval in the project and needs no GPU. It applies the year only when the question names a fiscal year (`FY2018`, `FY22`, `2017`) and the company has a filing for it; otherwise it filters by company alone. It was designed from demo failures, not tuned on eval results, but it was measured only on these 150 questions, so treat it as one data point.
 
 ## Answer accuracy (Phase 4)
 
@@ -122,6 +126,20 @@ gpt-oss-120b on Groq answers from the top-5 chunks. Every claim must cite a chun
 - **Reranking:** +4 points, 95% CI [−3.3, +11.3], so not significant.
 - **Retrieval is the bottleneck.** With a gold page in the context, about 52% of answers are correct. Without one, 15–23% are.
 - **Refusals over hallucination:** most misses are refusals (71–75 of 150), not wrong answers (18–21).
+
+## Live demo
+
+[footnote-rosy.vercel.app](https://footnote-rosy.vercel.app) uses the Phase 4 generator, prompt and citation check. Since 2026-11-29 its retrieval differs from the eval's baseline row (`configs/demo_256.yaml`):
+
+- **Dense top-10, filtered to the named company and fiscal year.** recall@10 is 0.606, against 0.393 for the top-5 the demo used before.
+- **Sibling table pieces.** Up to 2 extra chunks: other table pieces from the same page as a retrieved table. A balance sheet split into an assets piece and a liabilities piece now arrives whole. Retrieved chunks are never displaced, so recall over the 12-chunk context is 0.612.
+- **Derived arithmetic passes the citation check.** A sentence with no citation is accepted if it adds no new figure: every number in it already appears in a cited sentence of the same answer, or it is a calculation whose inputs do (e.g. "Quick ratio = $9,983M ÷ $6,369M ≈ 1.57"). Re-validating all 300 saved Phase 4 drafts, this accepts 13 that were rejected before and rejects none that passed. The Phase 4 accuracy above was measured before this change and has not been re-run.
+- **Rate limits and timeouts are handled.** Every request gets a 50 s budget (Vercel stops at 60 s). Groq's per-minute limit is waited out for up to 12 s, then the request falls back from gpt-oss-120b to gpt-oss-20b. If both are limited, the page shows a 503 "busy, try again in N s" instead of hanging. The page also gives up after 70 s with a message.
+- **Coverage hint.** If the question names no company in the dataset, a refusal lists the 32 companies that are covered.
+
+Checked by hand on 2026-11-29. Before: 3M FY2018 capex and the AMD FY22 quick ratio were refused. After: $1,577M and 1.57, both matching FinanceBench's answers. Amazon 2017 capex is still wrong: the model cited $395M of capitalized software instead of the $11,955M in the cash-flow statement, which retrieval misses. The generation accuracy of this demo configuration has not been measured; a full run takes about 2 days on Groq's free tier.
+
+The cost is about 4K tokens per question instead of 2K, against Groq's 8K tokens/minute per model on the free tier. So the demo serves about 2 questions a minute on 120b, plus 2 on the 20b fallback, before it shows "busy".
 
 ## CI regression gate (Phase 5)
 
@@ -148,7 +166,8 @@ The gate re-ingests rather than querying the existing table because a PR that br
 - **Postgres full-text hybrid made retrieval worse.** It cost 10–17 recall@10 points with every keyword scorer tried, including real BM25 computed in SQL. FinanceBench's instruction boilerplate ("…by relying on the details shown in…") is rare in filings, so IDF rewards exactly the wrong words. Details are in [results/SUMMARY.md](results/SUMMARY.md).
 - **Page hits overstate answerability for split tables.** Large statements are split into row pieces that share a caption and look alike to the embedder. For 3M's FY2018 capex, retrieval returned the financing slice of the cash-flow statement. That counts as a hit on page 60, but the capex row was in a different piece, and the generator correctly refused.
 - **pdfplumber missed most financial statements.** SEC statements have no ruling lines, so a layout detector (word positions plus right-aligned number columns) does the work, with pdfplumber only for ruled tables.
-- **The reranker can't be served for free.** bge-reranker-base takes ~0.9 s/query on a GPU but ~10.5 s on CPU, so the demo serves dense top-5 only.
+- **The reranker can't be served for free.** bge-reranker-base takes ~0.9 s/query on a GPU but ~10.5 s on CPU. Smaller ONNX rerankers that run torch-free (fastembed: MiniLM-L-6/L-12, jina v1 tiny/turbo) still took 4.4–9.6 s for 50 chunks on a desktop CPU. On "What is the FY2018 capital expenditure for 3M?" they moved the cash-flow statement from rank 37 only to 16–21. The demo uses the company + year filter instead.
+- **Top-5 context was too small for the demo.** It answered the eval's baseline config faithfully but refused too often in practice. That included one of its own example questions: 3M's FY2018 capex, where wrong-year filings filled the context. See "Live demo" for what changed.
 
 ## v2 stretch goals
 

@@ -1,0 +1,7 @@
+# Dense only, restricted to the company named in the question (demo candidate), 256-token chunks
+retrieval:
+  method: dense
+  table: chunks_256
+  k: 10
+  ef_search: 100
+  prefilter: company

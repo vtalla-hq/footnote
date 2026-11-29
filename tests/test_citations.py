@@ -77,3 +77,38 @@ def test_quantities_still_need_citations():
 
 def test_item_and_note_numbers_are_labels():
     assert validate(f"The 8-K was filed under Item 8.01 Other Events [{A}]. See Note 12 for details.", RETRIEVED).valid
+
+
+# --- derived sentences (arithmetic over figures cited elsewhere in the same answer)
+AMD = ["AMD_2022_10K::p0056::01", "AMD_2022_10K::p0056::02"]
+
+
+def test_calculation_line_over_cited_figures_is_valid():
+    # gpt-oss-120b's real answer to the FinanceBench AMD quick-ratio question (demo, 2026-11-29)
+    ans = ("AMD’s FY 2022 quick ratio is about 1.57, indicating a reasonably healthy liquidity position"
+           "【AMD_2022_10K::p0056::01】【AMD_2022_10K::p0056::02】.  \n\n"
+           "Quick assets equal cash $4,835 M, short‑term investments $1,020 M, accounts receivable $4,126 M and "
+           "receivables from related parties $2 M, totaling $9,983 M【AMD_2022_10K::p0056::01】.  \n\n"
+           "Current liabilities are $6,369 M【AMD_2022_10K::p0056::02】.  \n\n"
+           "Quick ratio = $9,983 M ÷ $6,369 M ≈ 1.57.")
+    assert validate(ans, AMD).valid
+
+
+def test_calculation_result_not_cited_elsewhere_is_valid_when_inputs_are():
+    ans = ("Total current assets were $15,019 million [AMD_2022_10K::p0056::01]. "
+           "Total current liabilities were $6,369 million [AMD_2022_10K::p0056::02]. "
+           "Current ratio = 15,019 / 6,369 = 2.36.")
+    assert validate(ans, AMD).valid
+
+
+def test_new_uncited_figure_is_still_rejected():
+    ans = ("Total current assets were $15,019 million [AMD_2022_10K::p0056::01]. "
+           "Inventories were $3,771 million.")
+    v = validate(ans, AMD)
+    assert not v.valid and v.uncited_claims == ["Inventories were $3,771 million."]
+
+
+def test_calculation_with_an_unsourced_input_is_rejected():
+    ans = ("Total current assets were $15,019 million [AMD_2022_10K::p0056::01]. "
+           "Current ratio = 15,019 / 7,000 = 2.15.")
+    assert not validate(ans, AMD).valid

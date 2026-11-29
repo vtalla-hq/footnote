@@ -25,9 +25,13 @@ ROOT = Path(__file__).resolve().parent.parent
 URL = "https://api.groq.com/openai/v1/chat/completions"
 
 
+class DeadlineExceeded(RuntimeError):
+    """The caller's time budget (e.g. a serverless request limit) ran out before Groq answered."""
+
+
 class QuotaExhausted(RuntimeError):
     def __init__(self, model: str, retry_after: float, message: str):
-        super().__init__(f"{model}: daily quota exhausted (retry after ~{retry_after / 60:.0f} min): {message}")
+        super().__init__(f"{model}: rate-limited (retry after ~{retry_after:.0f} s): {message}")
         self.model, self.retry_after = model, retry_after
 
 
@@ -48,11 +52,15 @@ CACHE_DIR = Path(os.environ.get("FOOTNOTE_CACHE_DIR") or ROOT / "cache")  # /tmp
 
 class Groq:
     def __init__(self, cache_path: Path = CACHE_DIR / "llm.sqlite", max_retries: int = 8,
-                 max_wait_s: float = 120.0, session: requests.Session | None = None):
+                 max_wait_s: float = 120.0, session: requests.Session | None = None,
+                 request_timeout_s: float = 120.0, deadline: float | None = None):
+        """deadline: a time.monotonic() value. Calls, retry sleeps and rate-limit waits never run
+        past it: a wait that would is raised as QuotaExhausted, an expired budget as DeadlineExceeded."""
         cache_path.parent.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(cache_path)
         self.db.execute("create table if not exists llm (h text primary key, model text, response text, created real)")
         self.max_retries, self.max_wait_s = max_retries, max_wait_s
+        self.request_timeout_s, self.deadline = request_timeout_s, deadline
         self.http = session or requests.Session()
         self.stats = {"calls": 0, "cache_hits": 0, "prompt_tokens": 0, "completion_tokens": 0, "retries": 0}
 
@@ -72,8 +80,20 @@ class Groq:
         body = {"model": model, "messages": messages} | params
         headers = {"Authorization": f"Bearer {_api_key()}"}
         for attempt in range(self.max_retries + 1):
+            timeout = self.request_timeout_s
+            if self.deadline is not None:
+                timeout = min(timeout, self.deadline - time.monotonic())
+                if timeout < 2:
+                    raise DeadlineExceeded(f"{model}: no time left for another call")
             try:
-                r = self.http.post(URL, headers=headers, json=body, timeout=120)
+                r = self.http.post(URL, headers=headers, json=body, timeout=timeout)
+            except requests.Timeout as e:
+                if self.deadline is not None:
+                    raise DeadlineExceeded(f"{model}: timed out after {timeout:.0f} s") from e
+                if attempt == self.max_retries:
+                    raise
+                self._sleep(2 ** attempt)
+                continue
             except requests.RequestException:
                 if attempt == self.max_retries:
                     raise
@@ -82,12 +102,15 @@ class Groq:
             if r.status_code == 429:
                 wait = float(r.headers.get("retry-after") or 2 ** attempt)
                 msg = r.text[:300]
-                if wait > self.max_wait_s or "per day" in msg or "(TPD)" in msg or "(RPD)" in msg:
+                too_long = wait > self.max_wait_s or (
+                    self.deadline is not None and time.monotonic() + wait + 3 > self.deadline)
+                if too_long or attempt == self.max_retries or "per day" in msg or "(TPD)" in msg or "(RPD)" in msg:
                     raise QuotaExhausted(model, wait, msg)
                 self._sleep(wait + random.uniform(0.2, 1.5))
                 continue
             if r.status_code >= 500:
-                if attempt == self.max_retries:
+                if attempt == self.max_retries or (
+                        self.deadline is not None and time.monotonic() + 2 ** attempt + 3 > self.deadline):
                     r.raise_for_status()
                 self._sleep(2 ** attempt)
                 continue

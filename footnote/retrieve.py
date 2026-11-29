@@ -95,6 +95,15 @@ def company_matcher(companies: list[str]):
     return match
 
 
+# ------------------------------------------------------------------ year filter
+YEAR_RE = re.compile(r"(?<![0-9])(?:FY\s*'?|fiscal\s+(?:year\s+)?)?((?:19|20)\d{2})(?![0-9])|\bFY\s*'?(\d{2})\b", re.I)
+
+
+def question_years(question: str) -> set[int]:
+    """Fiscal years named in a question: 2018, FY2018, FY 2018, fiscal 2018, FY18, FY'18."""
+    return {int(a) if a else 2000 + int(b) for a, b in YEAR_RE.findall(question)}
+
+
 @lru_cache(maxsize=1)
 def get_reranker():
     import torch
@@ -111,7 +120,7 @@ def chunk_header(h: Hit) -> str:
 class Retriever:
     def __init__(self, cfg: dict, conn=None):
         self.cfg = {"method": "dense", "k": 10, "ef_search": 100, "candidates": 50, "rrf_k": 60,
-                    "rerank": False, "prefilter": "none", "lexical": "or_all",
+                    "rerank": False, "prefilter": "none", "expand": "none", "max_chunks": None, "lexical": "or_all",
                     "max_df": 0.10, "max_terms": 8} | cfg
         if self.cfg["method"] not in ("dense", "hybrid", "lexical"):
             raise ValueError(f"unknown method {self.cfg['method']!r}")
@@ -123,20 +132,25 @@ class Retriever:
             self._ensure_lexdf()
         self.conn.execute(f"set hnsw.ef_search = {int(self.cfg['ef_search'])}")
         self.match_company = None
-        if self.cfg["prefilter"] == "company":
+        self.companies: list[str] = []
+        self.years_by_company: dict[str, set[int]] = {}
+        if self.cfg["prefilter"] in ("company", "company_year"):
             # filtered HNSW scans can return < k rows; iterative scan keeps searching (pgvector 0.8)
             self.conn.execute("set hnsw.iterative_scan = relaxed_order")
-            companies = [r[0] for r in self.conn.execute(f"select distinct company from {self.table}")]
-            self.match_company = company_matcher(companies)
+            self.companies = sorted(r[0] for r in self.conn.execute(f"select distinct company from {self.table}"))
+            self.match_company = company_matcher(self.companies)
+            for c, y in self.conn.execute(f"select distinct company, fiscal_year from {self.table}"):
+                self.years_by_company.setdefault(c, set()).add(y)
         elif self.cfg["prefilter"] != "none":
             raise ValueError(f"unknown prefilter {self.cfg['prefilter']!r}")
         if self.cfg["rerank"]:
             get_reranker()
 
     # -------------------------------------------------------------- SQL
-    def _sql(self, n: int, company: str | None) -> tuple[str, dict]:
-        where = "where company = %(company)s" if company else ""
-        and_where = "and company = %(company)s" if company else ""
+    def _sql(self, n: int, company: str | None, years: list[int] | None = None) -> tuple[str, dict]:
+        conds = (["company = %(company)s"] if company else []) + (["fiscal_year = any(%(years)s)"] if years else [])
+        where = ("where " + " and ".join(conds)) if conds else ""
+        and_where = "".join(" and " + c for c in conds)
         if self.cfg["method"] == "dense":
             sql = (f"select {COLS}, 1 - (embedding <=> %(v)s) as score from {self.table} {where} "
                    f"order by embedding <=> %(v)s limit %(n)s")
@@ -163,7 +177,7 @@ class Retriever:
             select {', '.join('t.' + c.strip() for c in COLS.split(','))}, f.s as score
             from fused f join {self.table} t using (chunk_id)
             order by f.s desc limit %(n)s"""
-        return sql, {"company": company, "n": n, "rrf_k": int(self.cfg["rrf_k"]),
+        return sql, {"company": company, "years": years, "n": n, "rrf_k": int(self.cfg["rrf_k"]),
                      "max_df": float(self.cfg["max_df"]), "max_terms": int(self.cfg["max_terms"])}
 
     def _lex_ranked(self, and_where: str) -> str:
@@ -228,10 +242,14 @@ class Retriever:
         rerank = bool(self.cfg["rerank"])
         n = int(self.cfg["candidates"]) if rerank else k
         company = self.match_company(question) if self.match_company else None
+        years = None
+        if company and self.cfg["prefilter"] == "company_year":
+            # only when the company has a filing for a named year; otherwise company-only
+            years = sorted(question_years(question) & self.years_by_company.get(company, set())) or None
         t0 = time.perf_counter()
         v = embed_query(question)
         t1 = time.perf_counter()
-        sql, params = self._sql(n, company)
+        sql, params = self._sql(n, company, years)
         params |= {"v": v, "q": question}
         rows = self.conn.execute(sql, params).fetchall()
         t2 = time.perf_counter()
@@ -249,7 +267,37 @@ class Retriever:
         if measure_db:
             plan = self.conn.execute("explain (analyze, format json) " + sql, params).fetchone()[0]
             timings["db_exec"] = float(plan[0]["Execution Time"])
-        return Result(hits, timings, {"company_filter": company})
+        if self.cfg["expand"] == "page_tables" and hits:
+            hits = self._expand_page_tables(hits, int(self.cfg["max_chunks"] or 2 * k))
+        elif self.cfg["expand"] != "none":
+            raise ValueError(f"unknown expand {self.cfg['expand']!r}")
+        return Result(hits, timings, {"company_filter": company, "years_filter": years})
+
+    def _expand_page_tables(self, hits: list[Hit], max_chunks: int) -> list[Hit]:
+        """Large statements are split into row pieces on one page (e.g. balance-sheet assets in one
+        chunk, liabilities in the next). After each retrieved table chunk, insert the other table
+        chunks from its page, in page order. Retrieved chunks are never dropped: siblings only
+        use the room between k and max_chunks."""
+        prefixes = sorted({h.chunk_id.rsplit("::", 1)[0] + "::%" for h in hits if h.chunk_type == "table"})
+        if not prefixes:
+            return hits
+        rows = self.conn.execute(f"select {COLS} from {self.table} where chunk_type = 'table' "
+                                 f"and chunk_id like any(%(p)s) order by chunk_id", {"p": prefixes}).fetchall()
+        by_page: dict[str, list[tuple]] = {}
+        for r in rows:
+            by_page.setdefault(r[0].rsplit("::", 1)[0], []).append(r)
+        # every retrieved chunk is kept; siblings only fill the budget above len(hits)
+        budget, out, seen = max_chunks - len(hits), [], {h.chunk_id for h in hits}
+        for h in hits:
+            out.append(h)
+            if h.chunk_type != "table":
+                continue
+            for r in by_page.get(h.chunk_id.rsplit("::", 1)[0], []):
+                if budget > 0 and r[0] not in seen:
+                    out.append(Hit(*r, score=h.score))
+                    seen.add(r[0])
+                    budget -= 1
+        return out
 
 
 def network_rtt_ms(conn, n: int = 20) -> dict[str, float]:

@@ -1,0 +1,7 @@
+# Dense top-10 within the named company, and within the named fiscal year(s) when the company has a filing for them
+retrieval:
+  method: dense
+  table: chunks_256
+  k: 10
+  ef_search: 100
+  prefilter: company_year

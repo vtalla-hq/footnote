@@ -149,6 +149,7 @@ main { max-width: 1180px; margin: 0 auto; padding: 0 24px 80px; min-height: 62vh
 .refused { border-left: 3px solid var(--warn); padding-left: 18px; }
 .refused h3 { font: 500 1.05rem/1.4 var(--sans); margin: 0 0 6px; }
 .refused p { font: 400 1.12rem/1.6 var(--serif); margin: 0; color: var(--muted); }
+.refused p.covered { margin-top: 10px; font: 400 0.92rem/1.55 var(--sans); }
 
 /* Margin: evidence */
 .margin h2 { font: 500 0.95rem/1.3 var(--sans); color: var(--muted); margin: 6px 0 12px; }

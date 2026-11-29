@@ -16,3 +16,6 @@ pandas>=2.2
 pyarrow>=17
 tqdm>=4.66
 pytest>=8.0
+# demo API (web/api) and its tests
+fastapi>=0.110
+httpx>=0.27

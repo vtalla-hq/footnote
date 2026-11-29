@@ -1,0 +1,10 @@
+# The live demo's retrieval (footnote/service.py): dense top-10 within the named company and fiscal
+# year(s), plus up to 2 sibling table pieces from retrieved tables' pages (split statements).
+retrieval:
+  method: dense
+  table: chunks_256
+  k: 10
+  ef_search: 100
+  prefilter: company_year
+  expand: page_tables
+  max_chunks: 12

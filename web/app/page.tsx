@@ -22,6 +22,8 @@ type Result = {
   status: "answered" | "refused" | "refused_invalid_citations";
   model: string;
   fallback_reason: string | null;
+  company: string | null;
+  companies: string[];
   citations: Omit<Chunk, "section" | "chunk_type" | "score" | "text" | "cited">[];
   chunks: Chunk[];
   attempts: number;
@@ -244,18 +246,23 @@ export default function Home() {
     setLoading(true);
     setError(null);
     setResult(null);
+    // the server gives up at ~50 s; never leave the page spinning if the connection stalls
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), 70_000);
     try {
       const r = await fetch("/api/ask", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ question: q }),
+        signal: ctl.signal,
       });
       const body = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(typeof body.detail === "string" ? body.detail : `the server returned ${r.status}`);
       setResult(body as Result);
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(ctl.signal.aborted ? "no response after 70 s" : e instanceof Error ? e.message : String(e));
     } finally {
+      clearTimeout(timer);
       setLoading(false);
     }
   }
@@ -362,6 +369,12 @@ export default function Home() {
                 <div className="refused">
                   <h3>The filings Footnote found don&apos;t answer this.</h3>
                   <p>{result.answer.replace(/^INSUFFICIENT_CONTEXT:\s*/i, "")}</p>
+                  {result.companies?.length > 0 && (
+                    <p className="covered">
+                      Footnote didn&apos;t recognize a company it covers in your question. It has filings for:{" "}
+                      {result.companies.join(", ")}.
+                    </p>
+                  )}
                 </div>
               ) : (
                 <Answer text={result.answer} order={order} onRef={onRef} />
