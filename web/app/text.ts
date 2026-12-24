@@ -40,7 +40,7 @@ const plainGlyphs = (s: string) => s.replace(/\u2011/g, "-").replace(/\u202f/g, 
 
 /** Cited chunk ids in order of first appearance: this is what the footnotes are numbered by. */
 export function citedIds(answer: string): string[] {
-  const ids = [...answer.matchAll(CITE_RE)].flatMap((m) => (m[1] ?? m[2]).match(ID_RE) ?? []);
+  const ids = [...plainGlyphs(answer).matchAll(CITE_RE)].flatMap((m) => (m[1] ?? m[2]).match(ID_RE) ?? []);
   return [...new Set(ids)];
 }
 
@@ -84,6 +84,14 @@ function segments(line: string, prefix: string): Seg[] {
     last = g.end;
   }
   if (last < line.length) out.push({ text: line.slice(last) });
+  // bold that runs across a split is closed at the split and reopened after it
+  let open = false;
+  for (const s of out) {
+    if (open) s.text = `**${s.text}`;
+    open = (s.text.match(/\*\*/g)?.length ?? 0) % 2 === 1;
+    if (open) s.text += "**";
+    s.text = s.text.replace(/\*\*(\s*)\*\*/g, "$1");
+  }
   return out;
 }
 
@@ -95,15 +103,17 @@ export type Block =
   | { t: "table"; rows: Seg[][][] };
 
 const splitRow = (line: string) => line.replace(/^\|/, "").replace(/\|$/, "").split("|").map((c) => c.trim());
-const isDivider = (cells: string[]) => cells.every((c) => /^:?-{2,}:?$/.test(c));
+const isDivider = (cells: string[]) => cells.every((c) => /^:?-+:?$/.test(c));
 
 export function parseAnswer(answer: string): Block[] {
   const blocks: Block[] = [];
-  plainGlyphs(answer).split(/\n+/).forEach((raw, i) => {
+  // a line holding only citations belongs to the line above it
+  const text = plainGlyphs(answer).replace(/\n\s*(?=(?:(?:\[[^\[\]\n]*::p\d{4}::\d{2}[^\[\]\n]*\]|【[^【】\n]*::p\d{4}::\d{2}[^【】\n]*】)[ .]*)+(?:\n|$))/g, " ");
+  text.split(/\n+/).forEach((raw, i) => {
     const line = raw.trim();
     if (!line) return;
     const prev = blocks[blocks.length - 1];
-    const item = line.match(/^(?:[-*•]|(\d+)\.)\s+(.*)$/);
+    const item = line.match(/^(?:[-*•]|(\d+)[.)])\s+(.*)$/);
     if (item) {
       const t = item[1] ? "ol" : "ul";
       const segs = segments(item[2], `${i}`);

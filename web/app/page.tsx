@@ -55,7 +55,7 @@ function Landing() {
           <h2 className="asked">{REFUSAL.question}</h2>
           <p className="no">{REFUSAL.answer}</p>
         </div>
-        <p className="beside end">No footnotes here. It found nothing to cite, so it didn&apos;t answer.</p>
+        <p className="beside end">FinanceBench does have an answer to this one. Footnote missed it, and said so instead of making one up.</p>
       </section>
 
       <section className="wrap score">
@@ -79,7 +79,7 @@ function Landing() {
           </table>
         </div>
         <p className="beside end">
-          Eval run of November 25, 2026, graded by a second model.{" "}
+          Eval run of November 25, 2026, graded by a second model. The live demo has searched differently since then and hasn&apos;t been re-graded.{" "}
           <a href={`${REPO}/blob/main/${RESULTS_FILE}`}>See every question and answer</a>.
         </p>
       </section>
@@ -274,6 +274,7 @@ export default function Home() {
                   ))}
                 </ul>
               )}
+              {idle && <p className="hint">Press Enter to ask, Shift+Enter for a new line.</p>}
             </div>
             {idle && (
               <p className="graded" id="graded">

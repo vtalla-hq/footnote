@@ -1,6 +1,7 @@
 /**
- * Saved output from the 150-question eval, copied word for word from
- * results/20261125-093854_gen_dense_rerank_256_top5.json. Don't edit the text here.
+ * Saved output from the 150-question eval, copied from
+ * results/20261125-093854_gen_dense_rerank_256_top5.json. Don't edit the wording. (Thin spaces are plain here, and the
+ * INSUFFICIENT_CONTEXT prefix is left off, as the page does for live refusals.)
  */
 export const RESULTS_FILE = "results/20261125-093854_gen_dense_rerank_256_top5.json";
 

@@ -67,17 +67,23 @@ const Where = ({ chunk }: { chunk: Chunk }) => (
 
 /**
  * What a cited note holds: the lines the answer leans on, with the whole passage one press away.
- * `brief` notes (answers with many citations) hold back even those lines until the note is picked.
+ * `brief` notes (answers with many citations) keep to a line or two until the note is picked.
  */
 export function CitedPassage({ chunk, figs, brief }: { chunk: Chunk; figs: string[]; brief?: boolean }) {
   const [full, setFull] = useState(false);
   const blocks = useMemo(() => parsePassage(chunk), [chunk]);
   const key = useMemo(() => keyLines(blocks, figs), [blocks, figs]);
-  const more = brief || JSON.stringify(key) !== JSON.stringify(blocks);
+  const shown = useMemo(() => {
+    if (full) return blocks;
+    const [first] = key;
+    if (!brief || !first) return key;
+    return [first.t === "table" ? { ...first, rows: first.rows.slice(+isHeaderRow(first.rows[0])).slice(0, 1) } : first];
+  }, [blocks, key, full, brief]);
+  const more = full || JSON.stringify(shown) !== JSON.stringify(blocks);
   return (
     <>
       <Where chunk={chunk} />
-      {(full || !brief) && <PassageBlocks blocks={full ? blocks : key} figs={figs} />}
+      <div className={brief && !full ? "brief" : undefined}><PassageBlocks blocks={shown} figs={figs} /></div>
       {more && (
         <button type="button" className="more" aria-expanded={full} onClick={() => setFull(!full)}>
           {full ? "Show less" : "Read the whole passage"}
@@ -191,11 +197,11 @@ export function Annotated({ answer, notes, head, foot, showLink }: {
 
   useEffect(() => { setPin(null); setHover(null); }, [answer]);
   useEffect(() => {
-    if (!pin) return;
-    const key = (e: KeyboardEvent) => e.key === "Escape" && setPin(null);
+    if (!pin && !hover) return;
+    const key = (e: KeyboardEvent) => { if (e.key === "Escape") { setPin(null); setHover(null); } };
     document.addEventListener("keydown", key);
     return () => document.removeEventListener("keydown", key);
-  }, [pin]);
+  }, [pin, hover]);
 
   function press(l: Link) {
     const same = pin?.id === l.id && pin.key === l.key;
